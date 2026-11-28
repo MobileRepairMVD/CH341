@@ -17,6 +17,7 @@ trap 'rm -rf "$WORK"' EXIT
 python3 -m venv "$WORK/venv"
 PIP="$WORK/venv/bin/pip"
 export PIP_DISABLE_PIP_VERSION_CHECK=1
+export PIP_TIMEOUT="${PIP_TIMEOUT:-120}" PIP_RETRIES="${PIP_RETRIES:-10}" PIP_RESUME_RETRIES="${PIP_RESUME_RETRIES:-20}"
 
 dl() {  # dl <arch> <paquete==versión>
     local arch="$1" spec="$2" plats=""

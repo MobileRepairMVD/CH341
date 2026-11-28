@@ -212,6 +212,16 @@ class Job(QThread):
             self.sig_fail.emit(f"Error inesperado: {e}")
 
 
+class UpdateCheck(QThread):
+    found = Signal(str)
+
+    def run(self):
+        from .updater import is_newer, latest_version
+        v = latest_version()
+        if is_newer(v):
+            self.found.emit(v)
+
+
 def card(title):
     f = QFrame()
     f.setObjectName("card")
@@ -259,6 +269,11 @@ class MainWindow(QMainWindow):
         self._poll_device()
         self.log(f"MR Flash v{__version__} listo." + (" Modo DEMO (flash emulada)." if DEMO else ""), "ok")
         self._update_buttons()
+        self.upd = UpdateCheck(self)
+        self.upd.found.connect(lambda v: self.log(
+            f"Hay una versión nueva de MR Flash en Gitea: {v}. Actualizá con: mr-flash --update", "warn"))
+        if not DEMO:
+            QTimer.singleShot(1500, self.upd.start)
 
     # ------------------------------------------------------------ UI
     def _build(self):

@@ -62,8 +62,11 @@ class CH341A:
     def open(self):
         if self.dev is None:
             if usb is None:
-                raise CH341AError("Falta pyusb (apt install python3-usb)")
-            dev = usb.core.find(idVendor=VID, idProduct=PID)
+                raise CH341AError("No se pudo cargar pyusb (mrflash/_vendor/usb)")
+            try:
+                dev = usb.core.find(idVendor=VID, idProduct=PID)
+            except usb.core.NoBackendError:
+                raise CH341AError("Falta libusb en el sistema (sudo apt install libusb-1.0-0)")
             if dev is None:
                 raise CH341AError("No se encontró el CH341A (1a86:5512). ¿Está conectado y en modo SPI?")
             try:

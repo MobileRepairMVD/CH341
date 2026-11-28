@@ -7,6 +7,8 @@
   mr-flash verify bios.bin      compara chip vs archivo
   mr-flash erase                borrado completo
   mr-flash unprotect            limpia bits de protección
+  mr-flash --update             actualiza app y dependencias desde Gitea
+  mr-flash --version
 """
 import argparse
 import sys
@@ -97,6 +99,15 @@ def cli(argv):
 
 
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] in ("--update", "update"):
+        from .updater import update
+        sys.exit(update("--force" in sys.argv))
+    if len(sys.argv) > 1 and sys.argv[1] in ("--version", "-V"):
+        from . import __version__
+        from .updater import is_newer, latest_version
+        r = latest_version()
+        print(f"MR Flash {__version__}" + (f"  (nueva en Gitea: {r})" if is_newer(r) else ""))
+        sys.exit(0)
     if len(sys.argv) > 1:
         sys.exit(cli(sys.argv[1:]))
     from .gui import main as gui_main

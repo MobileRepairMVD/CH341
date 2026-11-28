@@ -1,68 +1,113 @@
 #!/usr/bin/env bash
-# Instalador de MR Flash para Debian 12/13 (y derivados)
+# Instalador / actualizador de MR Flash.
+# La app y sus dependencias (PySide6) salen de tu Gitea. De Debian solo se usa
+# el sistema base (python3, libusb y librerías gráficas), y solo si falta algo.
 set -e
-cd "$(dirname "$0")"
+SRC="$(cd "$(dirname "$0")" && pwd)"
 APP=/opt/mr-flash
-LOGO_URL="https://www.mobilerepair.com.uy/wp-content/uploads/2025/01/281450878_102419709146100_6851285308930296655_n-removebg-preview.png"
+GITEA="${MRFLASH_GITEA:-https://www.mobilerepair.com.uy/git}"
+OWNER=Robin
+REPO=mr-flash
+PYPI="$GITEA/api/packages/$OWNER/pypi/simple/"
+RAW="$GITEA/$OWNER/$REPO/raw/branch/main"
 
-echo "==> Dependencias"
-sudo apt-get update -qq
-sudo apt-get install -y python3 python3-usb libusb-1.0-0 wget
-sudo apt-get install -y python3-pyside6.qtcore python3-pyside6.qtgui python3-pyside6.qtwidgets 2>/dev/null || true
+# token opcional, para repo o paquetes privados
+TOKEN="${MRFLASH_TOKEN:-}"
+if [ -z "$TOKEN" ] && [ -r /etc/mr-flash/token ]; then TOKEN="$(cat /etc/mr-flash/token)"; fi
+INDEX="$PYPI"
+if [ -n "$TOKEN" ]; then INDEX="${PYPI/https:\/\//https://$OWNER:$TOKEN@}"; fi
 
-echo "==> Copiando a $APP"
-sudo rm -rf "$APP/mrflash"
+echo "==> Paquetes base del sistema"
+BASE="python3 python3-venv libusb-1.0-0 libegl1 libgl1 libfontconfig1 libdbus-1-3 \
+libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xkb1"
+MISSING=""
+for p in $BASE; do
+    dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "install ok installed" || MISSING="$MISSING $p"
+done
+if [ -n "$MISSING" ]; then
+    echo "    faltan:$MISSING"
+    sudo apt-get update -qq
+    sudo apt-get install -y $MISSING || echo "    (aviso: algún paquete no se pudo instalar; se sigue igual)"
+else
+    echo "    todo instalado"
+fi
+
+echo "==> Copiando la app a $APP"
 sudo mkdir -p "$APP/assets"
-sudo cp -r mrflash "$APP/"
-sudo cp -r assets/. "$APP/assets/"
+if [ "$SRC" != "$APP" ]; then
+    sudo rm -rf "$APP/mrflash"
+    sudo cp -r "$SRC/mrflash" "$APP/"
+    sudo cp -r "$SRC/assets/." "$APP/assets/"
+    sudo cp "$SRC/install.sh" "$SRC/uninstall.sh" "$SRC/README.md" "$APP/"
+fi
+sudo find "$APP" -name __pycache__ -prune -exec rm -rf {} +
 
-if [ ! -f assets/logo.png ]; then
-    echo "==> Descargando logo de MobileRepair MVD"
-    if sudo wget -q -T 10 -O "$APP/assets/logo.png" "$LOGO_URL"; then
-        echo "    logo OK"
-    else
-        sudo rm -f "$APP/assets/logo.png"
-        echo "    no se pudo bajar el logo; se usa el logo MR por defecto"
-    fi
+if [ ! -f "$APP/assets/logo.png" ]; then
+    echo "==> Descargando el logo desde Gitea"
+    sudo python3 - "$RAW/assets/logo.png" "$APP/assets/logo.png" "$TOKEN" <<'PY' || echo "    no se pudo; se usa el logo MR por defecto"
+import sys, urllib.request
+url, out, tok = sys.argv[1], sys.argv[2], sys.argv[3]
+req = urllib.request.Request(url, headers={"User-Agent": "MR-Flash-installer"})
+if tok:
+    req.add_header("Authorization", "token " + tok)
+try:
+    data = urllib.request.urlopen(req, timeout=10).read()
+except Exception as e:
+    raise SystemExit(f"    {e}")
+if not data.startswith(b"\x89PNG"):
+    raise SystemExit("    lo descargado no es un PNG")
+open(out, "wb").write(data)
+print("    logo OK")
+PY
 fi
 
-PY=python3
-if ! python3 -c "import PySide6.QtWidgets, usb" 2>/dev/null; then
-    echo "==> PySide6 no está en apt; creando entorno virtual en $APP/venv"
-    sudo apt-get install -y python3-venv python3-pip
-    sudo python3 -m venv "$APP/venv"
-    sudo "$APP/venv/bin/pip" install -q PySide6 pyusb
+echo "==> PySide6 desde tu Gitea"
+echo "    $PYPI"
+[ -x "$APP/venv/bin/python" ] || sudo python3 -m venv "$APP/venv"
+PIPENV="PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1"
+SRCDEP="tu Gitea"
+if sudo env $PIPENV "$APP/venv/bin/pip" install -q --upgrade --index-url "$INDEX" PySide6_Essentials; then
     PY="$APP/venv/bin/python"
+    SRCDEP="tu Gitea (última versión publicada)"
+elif "$APP/venv/bin/python" -c "import PySide6.QtWidgets" 2>/dev/null; then
+    echo "    Gitea no respondió: se mantiene la versión que ya estaba instalada"
+    PY="$APP/venv/bin/python"
+    SRCDEP="la instalación anterior"
+elif python3 -c "import PySide6.QtWidgets" 2>/dev/null; then
+    echo "    Gitea no respondió: se usa el PySide6 del sistema"
+    PY=python3
+    SRCDEP="el sistema"
+else
+    echo "ERROR: no se pudo instalar PySide6 desde $PYPI"
+    echo "       ¿Corriste publish-deps.sh? ¿Hay conexión con Gitea?"
+    exit 1
 fi
+"$PY" -c "import PySide6; print('    PySide6', PySide6.__version__, '· origen: $SRCDEP')"
 
-echo "==> Regla udev (acceso al CH341A sin root)"
+echo "==> Acceso USB al CH341A sin root (udev)"
+sudo mkdir -p /etc/udev/rules.d /etc/modprobe.d
 echo 'SUBSYSTEM=="usb", ATTR{idVendor}=="1a86", ATTR{idProduct}=="5512", MODE="0666", TAG+="uaccess"' | \
     sudo tee /etc/udev/rules.d/99-mr-flash-ch341a.rules >/dev/null
-# el kernel 6.x trae un driver spi-ch341 que puede tomar el dispositivo
+# el kernel 6.x trae un driver spi-ch341 que puede quedarse con el dispositivo
 echo "blacklist spi_ch341" | sudo tee /etc/modprobe.d/mr-flash.conf >/dev/null
 sudo modprobe -r spi_ch341 2>/dev/null || true
 sudo udevadm control --reload-rules
 sudo udevadm trigger --subsystem-match=usb
 
-echo "==> Lanzador"
+echo "==> Lanzador y acceso en el menú"
 printf '#!/bin/sh\ncd %s && exec %s -m mrflash "$@"\n' "$APP" "$PY" | sudo tee /usr/local/bin/mr-flash >/dev/null
 sudo chmod +x /usr/local/bin/mr-flash
-
 ICON="$APP/assets/icon.png"
 [ -f "$APP/assets/logo.png" ] && ICON="$APP/assets/logo.png"
 sudo install -Dm644 "$ICON" /usr/share/icons/hicolor/256x256/apps/mr-flash.png
-sudo tee /usr/share/applications/mr-flash.desktop >/dev/null <<EOF
-[Desktop Entry]
-Name=MR Flash
-Comment=Programador de BIOS SPI con CH341A
-Exec=mr-flash
-Icon=mr-flash
-Terminal=false
-Type=Application
-Categories=Development;Electronics;
-EOF
+printf '[Desktop Entry]\nName=MR Flash\nComment=Programador de BIOS SPI con CH341A\nExec=mr-flash\nIcon=mr-flash\nTerminal=false\nType=Application\nCategories=Development;Electronics;\n' | \
+    sudo tee /usr/share/applications/mr-flash.desktop >/dev/null
 sudo gtk-update-icon-cache -q /usr/share/icons/hicolor 2>/dev/null || true
 
+VER="$("$PY" -c "import sys; sys.path.insert(0, '$APP'); import mrflash; print(mrflash.__version__)")"
 echo
-echo "Listo. Desenchufá y volvé a enchufar el CH341A, y abrí «MR Flash» desde el menú o con: mr-flash"
-echo "Modo prueba sin programador: MRFLASH_DEMO=1 mr-flash"
+echo "Listo: MR Flash $VER instalado."
+echo "  Abrir:       mr-flash   (o desde el menú)"
+echo "  Actualizar:  mr-flash --update"
+echo "  Demo:        MRFLASH_DEMO=1 mr-flash"
